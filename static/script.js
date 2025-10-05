@@ -41,6 +41,7 @@ function setupEventListeners() {
     document.getElementById('logoutBtn').addEventListener('click', handleLogout);
     document.getElementById('addEmployeeBtn').addEventListener('click', showAddEmployeeModal);
     document.getElementById('generateReportBtn').addEventListener('click', generateReport);
+    document.getElementById('exportExcelBtn').addEventListener('click', exportToExcel);
     document.getElementById('markAllPresentBtn').addEventListener('click', markAllPresent);
     document.getElementById('markAllAbsentBtn').addEventListener('click', markAllAbsent);
     document.getElementById('saveAttendanceBtn').addEventListener('click', saveAttendance);
@@ -55,6 +56,7 @@ function setupEventListeners() {
     document.getElementById('closeAddModal').addEventListener('click', hideAddEmployeeModal);
     document.getElementById('closeReportModal').addEventListener('click', hideReportModal);
     document.getElementById('cancelAddEmployee').addEventListener('click', hideAddEmployeeModal);
+    document.getElementById('closeNotification').addEventListener('click', hideMessage);
     
     // Add employee form
     addEmployeeForm.addEventListener('submit', handleAddEmployee);
@@ -434,12 +436,83 @@ function hideReportModal() {
     reportModal.classList.add('hidden');
 }
 
+// Excel Export functionality
+async function exportToExcel() {
+    try {
+        const selectedDate = document.getElementById('attendanceDate').value;
+        const token = localStorage.getItem('token');
+        
+        if (!token) {
+            showMessage('Please login first', 'error');
+            return;
+        }
+        
+        if (!selectedDate) {
+            showMessage('Please select a date first', 'error');
+            return;
+        }
+        
+        showMessage('Generating Excel report...', 'info');
+        
+        // Create download link
+        const url = `/admin/attendance/export?date=${selectedDate}`;
+        
+        // Add authorization header
+        const response = await fetch(url, {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+        
+        if (response.ok) {
+            const blob = await response.blob();
+            console.log('Response blob type:', blob.type);
+            console.log('Response blob size:', blob.size);
+            
+            // Check if it's actually an Excel file
+            if (blob.type.includes('spreadsheet') || blob.type.includes('excel') || blob.type.includes('openxml') || blob.type === 'application/octet-stream') {
+                const downloadUrl = window.URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = downloadUrl;
+                link.download = `attendance_report_${selectedDate}.xlsx`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                window.URL.revokeObjectURL(downloadUrl);
+                
+                showMessage('Excel report downloaded successfully!', 'success');
+            } else {
+                // If it's not an Excel file, it might be an error response
+                const text = await blob.text();
+                console.log('Response text:', text);
+                try {
+                    const errorData = JSON.parse(text);
+                    showMessage(errorData.message || errorData.error || 'Failed to export report', 'error');
+                } catch {
+                    showMessage('Failed to export report - invalid response', 'error');
+                }
+            }
+        } else {
+            console.log('Response status:', response.status);
+            const errorData = await response.json();
+            console.log('Error data:', errorData);
+            showMessage(errorData.message || errorData.msg || 'Failed to export report', 'error');
+        }
+    } catch (error) {
+        console.error('Export error:', error);
+        showMessage('Failed to export report: ' + error.message, 'error');
+    }
+}
+
 // Utility functions
 function showMessage(message, type) {
-    const messageElement = document.getElementById('loginError');
+    const notification = document.getElementById('notification');
+    const messageElement = document.getElementById('notificationMessage');
+    
     messageElement.textContent = message;
-    messageElement.className = `${type}-message`;
-    messageElement.style.display = 'block';
+    notification.className = `notification ${type}`;
+    notification.classList.remove('hidden');
     
     // Auto-hide after 5 seconds
     setTimeout(() => {
@@ -448,8 +521,8 @@ function showMessage(message, type) {
 }
 
 function hideMessage() {
-    const messageElement = document.getElementById('loginError');
-    messageElement.style.display = 'none';
+    const notification = document.getElementById('notification');
+    notification.classList.add('hidden');
 }
 
 // Add some CSS for the no-employees message

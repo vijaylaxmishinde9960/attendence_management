@@ -9,10 +9,10 @@ from werkzeug.security import generate_password_hash
 
 # Database configuration
 DB_CONFIG = {
-    'host': '127.0.0.1',
+    'host': 'localhost',
     'port': 3306,
     'user': 'root',
-    'password': 'viju@21',
+    'password': 'drona',
     'charset': 'utf8mb4'
 }
 

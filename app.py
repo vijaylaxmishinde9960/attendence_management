@@ -2,14 +2,18 @@ from flask import Flask, request, jsonify, render_template
 from flask_sqlalchemy import SQLAlchemy
 from flask_jwt_extended import JWTManager, jwt_required, create_access_token, get_jwt_identity
 from werkzeug.security import generate_password_hash, check_password_hash
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 import os
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment
+from flask import send_file
+import io
 
 app = Flask(__name__)
 
 # Configuration
 app.config['SECRET_KEY'] = 'your-secret-key-change-this'
-app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://root:viju%4021@127.0.0.1:3306/attendance_system'
+app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://root:drona@localhost:3306/attendance_system'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['JWT_SECRET_KEY'] = 'jwt-secret-string-change-this'
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(hours=24)
@@ -142,7 +146,13 @@ def mark_attendance():
     data = request.get_json()
     employee_id = data.get('employee_id')
     status = data.get('status')
-    date = data.get('date', datetime.now().date())
+    date_str = data.get('date', datetime.now().date().isoformat())
+    
+    # Convert string date to date object
+    if isinstance(date_str, str):
+        date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
+    else:
+        date_obj = date_str
     
     if not employee_id or not status:
         return jsonify({'message': 'Employee ID and status are required'}), 400
@@ -153,7 +163,7 @@ def mark_attendance():
     # Check if attendance already marked for this employee on this date
     existing_attendance = Attendance.query.filter_by(
         employee_id=employee_id, 
-        date=date
+        date=date_obj
     ).first()
     
     if existing_attendance:
@@ -162,7 +172,7 @@ def mark_attendance():
     else:
         attendance = Attendance(
             employee_id=employee_id,
-            date=date,
+            date=date_obj,
             status=status
         )
         db.session.add(attendance)
@@ -174,13 +184,19 @@ def mark_attendance():
 @app.route('/admin/attendance/report', methods=['GET'])
 @jwt_required()
 def get_attendance_report():
-    date = request.args.get('date', datetime.now().date())
+    date_str = request.args.get('date', datetime.now().date().isoformat())
+    
+    # Convert string date to date object
+    if isinstance(date_str, str):
+        date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
+    else:
+        date_obj = date_str
     
     # Get all employees
     employees = Employee.query.all()
     
     # Get attendance for the specified date
-    attendance_records = Attendance.query.filter_by(date=date).all()
+    attendance_records = Attendance.query.filter_by(date=date_obj).all()
     
     # Create a dictionary for quick lookup
     attendance_dict = {record.employee_id: record.status for record in attendance_records}
@@ -205,7 +221,7 @@ def get_attendance_report():
         })
     
     return jsonify({
-        'date': date.isoformat() if hasattr(date, 'isoformat') else str(date),
+        'date': date_obj.isoformat(),
         'total_employees': len(employees),
         'present_count': present_count,
         'absent_count': absent_count,
@@ -218,19 +234,25 @@ def get_attendance_report():
 def bulk_mark_attendance():
     data = request.get_json()
     attendance_data = data.get('attendance_data', [])
-    date = data.get('date', datetime.now().date())
+    date_str = data.get('date', datetime.now().date().isoformat())
+    
+    # Convert string date to date object
+    if isinstance(date_str, str):
+        date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
+    else:
+        date_obj = date_str
     
     if not attendance_data:
         return jsonify({'message': 'Attendance data is required'}), 400
     
     # Clear existing attendance for this date
-    Attendance.query.filter_by(date=date).delete()
+    Attendance.query.filter_by(date=date_obj).delete()
     
     # Add new attendance records
     for record in attendance_data:
         attendance = Attendance(
             employee_id=record['employee_id'],
-            date=date,
+            date=date_obj,
             status=record['status']
         )
         db.session.add(attendance)
@@ -238,6 +260,116 @@ def bulk_mark_attendance():
     db.session.commit()
     
     return jsonify({'message': 'Bulk attendance marked successfully'})
+
+@app.route('/admin/attendance/export', methods=['GET'])
+@jwt_required()
+def export_attendance_report():
+    """Export attendance report to Excel file"""
+    try:
+        date_str = request.args.get('date', datetime.now().date().isoformat())
+        print(f"Export request for date: {date_str}")
+        
+        # Convert string date to date object
+        if isinstance(date_str, str):
+            date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
+        else:
+            date_obj = date_str
+    
+        # Get all employees
+        employees = Employee.query.all()
+        print(f"Found {len(employees)} employees")
+        
+        # Get attendance for the specified date
+        attendance_records = Attendance.query.filter_by(date=date_obj).all()
+        print(f"Found {len(attendance_records)} attendance records")
+        
+        # Create a dictionary for quick lookup
+        attendance_dict = {record.employee_id: record.status for record in attendance_records}
+        
+        # Create Excel workbook
+        wb = Workbook()
+        ws = wb.active
+        ws.title = f"Attendance Report - {date_obj.strftime('%Y-%m-%d')}"
+        
+        # Define styles
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
+        center_alignment = Alignment(horizontal="center", vertical="center")
+        
+        # Set column headers
+        headers = ['Employee ID', 'Employee Name', 'Email', 'Status', 'Date']
+        for col, header in enumerate(headers, 1):
+            cell = ws.cell(row=1, column=col, value=header)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = center_alignment
+        
+        # Add data rows
+        present_count = 0
+        absent_count = 0
+        not_marked_count = 0
+        
+        for row, employee in enumerate(employees, 2):
+            status = attendance_dict.get(employee.id, 'Not Marked')
+            
+            # Count statuses
+            if status == 'present':
+                present_count += 1
+            elif status == 'absent':
+                absent_count += 1
+            else:
+                not_marked_count += 1
+            
+            # Add employee data
+            ws.cell(row=row, column=1, value=employee.id)
+            ws.cell(row=row, column=2, value=employee.name)
+            ws.cell(row=row, column=3, value=employee.email)
+            ws.cell(row=row, column=4, value=status)
+            ws.cell(row=row, column=5, value=date_obj.strftime('%Y-%m-%d'))
+        
+        # Add summary section
+        summary_row = len(employees) + 3
+        ws.cell(row=summary_row, column=1, value="SUMMARY").font = Font(bold=True)
+        ws.cell(row=summary_row + 1, column=1, value="Total Employees:")
+        ws.cell(row=summary_row + 1, column=2, value=len(employees))
+        ws.cell(row=summary_row + 2, column=1, value="Present:")
+        ws.cell(row=summary_row + 2, column=2, value=present_count)
+        ws.cell(row=summary_row + 3, column=1, value="Absent:")
+        ws.cell(row=summary_row + 3, column=2, value=absent_count)
+        ws.cell(row=summary_row + 4, column=1, value="Not Marked:")
+        ws.cell(row=summary_row + 4, column=2, value=not_marked_count)
+        
+        # Auto-adjust column widths
+        for column in ws.columns:
+            max_length = 0
+            column_letter = column[0].column_letter
+            for cell in column:
+                try:
+                    if len(str(cell.value)) > max_length:
+                        max_length = len(str(cell.value))
+                except:
+                    pass
+            adjusted_width = min(max_length + 2, 50)
+            ws.column_dimensions[column_letter].width = adjusted_width
+        
+        # Save to BytesIO buffer
+        output = io.BytesIO()
+        wb.save(output)
+        output.seek(0)
+        
+        # Create filename
+        filename = f"attendance_report_{date_obj.strftime('%Y%m%d')}.xlsx"
+        print(f"Excel file created: {filename}")
+    
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name=filename,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        )
+    except Exception as e:
+        print(f"Excel export error: {e}")
+        return jsonify({'error': f'Failed to export Excel: {str(e)}'}), 500
 
 if __name__ == '__main__':
     with app.app_context():
